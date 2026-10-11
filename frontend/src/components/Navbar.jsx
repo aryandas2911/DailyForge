@@ -19,6 +19,7 @@ import {
   ArrowRight,
 } from "lucide-react";
 import { AuthContext } from "../context/AuthContext";
+import useTasks from "../hooks/useTasks";
 import { ThemeContext } from "../context/ThemeContext";
 import gsap from "gsap";
 import { clsx } from "clsx";
@@ -94,6 +95,8 @@ const LogoutModal = ({ isOpen, onConfirm, onCancel }) => (
 const Navbar = () => {
   const { user, logout } = useContext(AuthContext);
   const { theme, toggleTheme } = useContext(ThemeContext);
+  const { tasks } = useTasks();
+  const incompleteTasks = tasks.filter((t) => t.status !== "Completed").length;
   const [isOpen, setIsOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const location = useLocation();
