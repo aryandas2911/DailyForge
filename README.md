@@ -519,6 +519,8 @@ This section shows how the frontend, API requests, backend, and database interac
 
 The project is deployed on Render’s free tier. Services may go to sleep after inactivity, so the first request can take around 30–60 seconds to respond.
 
+Requests from the frontend time out after 15 seconds by default (`VITE_API_TIMEOUT` in `frontend/src/api/axios.js`), so a cold start can surface as a timeout — just retry; the next request goes through once the service is awake. To allow longer waits, set `VITE_API_TIMEOUT=60000` in `frontend/.env` and restart the dev server.
+
 ---
 
 ### Which Node.js version should I use?
@@ -547,14 +549,21 @@ No. DailyForge uses MongoDB Atlas, so you only need a free Atlas account and a v
 
 Make sure:
 
-- Your backend is running on `http://localhost:5000`. The server already allows `http://localhost:5173` by default — **no code changes needed**.
+- Your backend is running on `http://localhost:5000`. The server already allows `http://localhost:5173` and `http://127.0.0.1:5173` by default — **no code changes needed**.
 - Your frontend `.env` contains:
 
 ```env
 VITE_API_URL=http://localhost:5000/api
 ```
 
-- If you are still seeing CORS errors, set `CORS_ORIGIN=http://localhost:5173` in your `backend/.env` and restart the server.
+- If your frontend runs on a different origin (another port, a deployed preview URL), add it to `backend/.env` and restart the server:
+
+```env
+# Comma-separated list of extra allowed origins (backend/src/server.js)
+CORS_ORIGIN=https://your-preview-url.example.com
+```
+
+`FRONTEND_URL` and `CLIENT_ORIGIN` in `backend/.env` are also accepted as allowed origins.
 
 ---
 
@@ -574,18 +583,112 @@ Frontend variables go inside:
 
 ---
 
+### Why does the backend exit immediately when I run `npm run dev`?
+
+The backend fails fast when required configuration is missing — check the terminal output for the exact message:
+
+- `FATAL ERROR: Missing required environment variable: <NAME>` — the server requires `PORT`, `MONGO_URI`, `JWT_SECRET`, and `FRONTEND_URL` (`backend/utils/envValidator.js`). Copy the template and fill in your values:
+
+  ```bash
+  cd backend
+  cp .env.example .env
+  ```
+
+- `[FATAL] JWT_SECRET must be at least 32 characters for security` — generate a fresh secret and put it in `backend/.env`:
+
+  ```bash
+  openssl rand -hex 32
+  ```
+
+- `TWO_FACTOR_ENCRYPTION_KEY must be a 32-byte hex key` — the auth controller validates this key at startup (`backend/controllers/authController.js`). Generate one with:
+
+  ```bash
+  node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+  ```
+
+After changing `backend/.env`, restart the server — environment variables are only read at startup.
+
+---
+
+### Why do I get "Session expired, please log in again"?
+
+Your JWT has expired. Tokens are valid for `JWT_EXPIRES_IN` (24 hours by default, `7d` in `backend/.env.example`). Just log in again — there is nothing to fix in your setup. If it happens right after logging in, make sure the backend and the machine running it agree on the clock, and that you did not change `JWT_SECRET` after the token was issued (changing the secret invalidates every existing session).
+
+---
+
+### Why do I get "Too many authentication attempts, please try again later"?
+
+Auth routes (`/api/auth`) are rate-limited to 20 requests per IP every 15 minutes (`backend/src/server.js`). Wait for the window to pass and try again. During development, repeated failed logins (for example from a script or a hot-reloading form) can trip this quickly.
+
+---
+
+### Why won't my routine save — "Tasks overlap on <day>"?
+
+DailyForge blocks overlapping tasks on the same day by design. The error names the day (e.g. `Tasks overlap on Monday`). Shorten a task's duration or move one of the overlapping tasks to a different time slot, then save again. Copying a routine can hit the same check with `Copied tasks overlap on <day>`.
+
+---
+
+### Why is Google Sign-In failing?
+
+Google Sign-In uses Firebase — see the [Google Authentication Setup](#-google-authentication-setup) section for the full setup. The usual causes:
+
+- A `VITE_FIREBASE_*` variable is missing or wrong in `frontend/.env` — copy all six values from your Firebase project's web-app config.
+- The Google provider is not enabled in the Firebase console (**Build → Authentication → Sign-in method → Google**).
+- `FIREBASE_PROJECT_ID` is missing in `backend/.env` — the backend refuses unverified Firebase ID tokens without it. (`FIREBASE_AUTH_ALLOW_UNVERIFIED=true` exists for local development only; never enable it in production.)
+- Your app's domain is not an authorized domain in the Firebase console (**Authentication → Settings → Authorized domains**).
+
+---
+
+### Can I use a local MongoDB instead of Atlas?
+
+Yes. Either run MongoDB locally and point the backend at it:
+
+```env
+# backend/.env
+MONGO_URI=mongodb://localhost:27017/dailyforge
+```
+
+or run the whole stack with Docker Compose, which starts a `mongo:7` container for you:
+
+```bash
+docker compose up --build
+```
+
+Inside Compose the backend connects to `mongodb://mongo:27017/dailyforge` (see `docker-compose.yml`); the frontend is served on `http://localhost:5173` and the backend on `http://localhost:5000`.
+
+---
+
+### Do I need Cloudinary or email credentials to run the app locally?
+
+No. The server starts without them. Cloudinary (`CLOUD_API_NAME`, `CLOUD_API_KEY`, `CLOUD_API_SECRET`) is only used for profile-picture uploads, and the email settings (`EMAIL_SERVICE`, `EMAIL_FROM`, `EMAIL_PASS`) are only used for password-reset emails. Leave them unset for local development and add them only when you need those features.
+
+---
+
 ## 🛠 Troubleshooting
 
 | Issue                                  | Common Cause                                                     | Quick Fix                                                                                                                     |
 | :------------------------------------- | :--------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------- |
-| **CORS Errors**                        | `CLIENT_ORIGIN` or `FRONTEND_URL` mismatch in backend `.env`.    | Ensure backend `.env` has correct origin (e.g., `http://localhost:5173`). Restart the server after changes.                   |
-| **MongoDB Connection Error**           | Incorrect `MONGO_URI`, wrong credentials, or IP not whitelisted. | Verify `MONGO_URI`, replace `<password>` with correct DB password, and whitelist `0.0.0.0/0` in MongoDB Atlas Network Access. |
+| **CORS Errors**                        | Frontend origin is not in the backend's allowed list.            | `http://localhost:5173` is allowed by default. For any other origin, set `CORS_ORIGIN` (comma-separated) or `FRONTEND_URL` in `backend/.env` and restart the server. |
+| **MongoDB Connection Error**           | Incorrect `MONGO_URI`, wrong credentials, or IP not whitelisted. | Verify `MONGO_URI`, replace `<password>` with correct DB password, and whitelist `0.0.0.0/0` in MongoDB Atlas Network Access. The backend logs `Error connecting to MongoDB: ...` and exits if it cannot connect. |
+| **Backend Exits on Startup**           | Missing required env vars, short `JWT_SECRET`, or bad 2FA key.   | See the "Why does the backend exit immediately" FAQ above: copy `backend/.env.example` to `backend/.env`, use a 32+ character `JWT_SECRET`, and set a 64-character hex `TWO_FACTOR_ENCRYPTION_KEY`. |
 | **Frontend Cannot Connect to Backend** | Backend not running, wrong API URL, or port mismatch.            | Set `VITE_API_URL=http://localhost:5000/api` and ensure backend is running on `http://localhost:5000`.                        |
 | **JWT Authentication Errors**          | Missing or incorrect `JWT_SECRET`.                               | Add `JWT_SECRET` in `backend/.env` and restart the backend server.                                                            |
+| **Session Expired / Invalid Token**    | Token older than `JWT_EXPIRES_IN` (24h by default), or `JWT_SECRET` changed. | Log in again to get a fresh token. If every request fails right after login, check that the backend's `JWT_SECRET` was not changed after the token was issued. |
+| **Too Many Authentication Attempts**   | Auth rate limit: 20 requests per IP per 15 minutes.              | Wait for the window to pass and try again.                                                                                    |
+| **Google Sign-In Fails**               | Firebase config missing, Google provider disabled, or no `FIREBASE_PROJECT_ID` on the backend. | Follow the [Google Authentication Setup](#-google-authentication-setup) section; set all six `VITE_FIREBASE_*` vars, enable the Google provider, and set `FIREBASE_PROJECT_ID` in `backend/.env`. |
+| **Routine Won't Save ("Tasks overlap")** | Two tasks on the same day overlap in time.                     | Shorten a duration or move a task to another time slot, then save again.                                                      |
+| **Requests Time Out on First Load**    | Render free tier cold start (30–60s) vs the 15s default request timeout. | Retry — the next request succeeds once the service is awake — or set `VITE_API_TIMEOUT=60000` in `frontend/.env`. |
+| **Docker: Backend Can't Reach Mongo**  | `MONGO_URI` points at `localhost` instead of the Compose service name. | Inside Compose the database host is `mongo`: use `MONGO_URI=mongodb://mongo:27017/dailyforge` (already set in `docker-compose.yml`). |
 | **Dependency Conflicts**               | React 19 / Tailwind v4 strict peer dependency issues.            | Run `npm install --legacy-peer-deps` in both frontend and backend directories.                                                |
 | **Glitchy Drag-and-Drop**              | Browser extensions interfering with DOM events.                  | Test the app in **Incognito mode** or disable extensions.                                                                     |
 | **Port Already in Use**                | Another process is using the same port.                          | Stop the running process or change `PORT` in `.env` (e.g., `PORT=5001`).                                                      |
 | **Dependency Installation Issues**     | Corrupted `node_modules` or lock file conflicts.                 | Run `rm -rf node_modules package-lock.json && npm install`.                                                                   |
+
+### Still stuck?
+
+1. Reproduce the issue, then copy the full error from the backend terminal and the browser console (F12 → Console).
+2. Search [existing issues](https://github.com/aryandas2911/DailyForge/issues) — someone may have hit the same error.
+3. If nothing matches, [open a new issue](https://github.com/aryandas2911/DailyForge/issues/new) with the error output, the steps to reproduce, and your Node/npm versions (`node -v`, `npm -v`). See also [Getting Help](#-getting-help) and the [contribution guidelines](CONTRIBUTING.md).
 
 ---
 
